@@ -19,6 +19,9 @@ DB_PATH = os.environ.get("DATABASE_PATH", "bot.db")
 REFERRAL_POINTS = 20
 CHECKIN_POINTS = 10
 QUIZ_POINTS = 5
+REFERRAL_TAKA = 50
+WITHDRAW_MIN_TAKA = 200
+WITHDRAW_INVITES = 5
 
 QUESTIONS = [
     ("বাংলাদেশের জাতীয় ফুল কোনটি?", ["গোলাপ", "শাপলা", "জবা", "গাঁদা"], 1),
@@ -47,6 +50,14 @@ def init_db():
             referred_by INTEGER, last_checkin TEXT)""")
         c.execute("""CREATE TABLE IF NOT EXISTS jobs(
             id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, created TEXT)""")
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(users)")}
+        if "balance" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN balance INTEGER DEFAULT 0")
+        if "invites" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN invites INTEGER DEFAULT 0")
+        c.execute("""CREATE TABLE IF NOT EXISTS withdrawals(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER,
+            amount INTEGER, status TEXT DEFAULT 'pending', created TEXT)""")
 
 
 def ensure_user(user, referred_by=None):
@@ -56,8 +67,9 @@ def ensure_user(user, referred_by=None):
             c.execute("INSERT INTO users(user_id, name, referred_by) VALUES(?,?,?)",
                       (user.id, user.first_name, referred_by))
             if referred_by and referred_by != user.id:
-                c.execute("UPDATE users SET points=points+? WHERE user_id=?",
-                          (REFERRAL_POINTS, referred_by))
+                c.execute("UPDATE users SET points=points+?, balance=balance+?, "
+                          "invites=invites+1 WHERE user_id=?",
+                          (REFERRAL_POINTS, REFERRAL_TAKA, referred_by))
 
 
 def menu():
@@ -68,6 +80,8 @@ def menu():
          InlineKeyboardButton("🏆 Leaderboard", callback_data="board")],
         [InlineKeyboardButton("👥 বন্ধু Invite করো", callback_data="invite"),
          InlineKeyboardButton("⭐ আমার Point", callback_data="points")],
+        [InlineKeyboardButton("💰 Balance", callback_data="balance"),
+         InlineKeyboardButton("💸 Withdraw", callback_data="withdraw")],
     ])
 
 
@@ -132,12 +146,83 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         me = await context.bot.get_me()
         await q.message.reply_text(
             f"তোমার invite link:\nhttps://t.me/{me.username}?start=ref_{user.id}\n"
-            f"প্রতি বন্ধু join করলে +{REFERRAL_POINTS} point।", reply_markup=menu())
+            f"প্রতি বন্ধু join করলে +{REFERRAL_TAKA} টাকা আর +{REFERRAL_POINTS} point পাবে।",
+            reply_markup=menu())
     elif q.data == "points":
         with db() as c:
             row = c.execute("SELECT points FROM users WHERE user_id=?",
                             (user.id,)).fetchone()
         await q.message.reply_text(f"তোমার point: {row['points']}", reply_markup=menu())
+    elif q.data == "balance":
+        with db() as c:
+            row = c.execute("SELECT balance, invites FROM users WHERE user_id=?",
+                            (user.id,)).fetchone()
+        await q.message.reply_text(
+            f"💰 তোমার balance: {row['balance']} টাকা\n"
+            f"👥 Invite হয়েছে: {row['invites']} জন\n"
+            f"💸 {WITHDRAW_MIN_TAKA} টাকা হলে withdraw করতে পারবে।",
+            reply_markup=menu())
+    elif q.data == "withdraw":
+        with db() as c:
+            row = c.execute("SELECT balance, invites FROM users WHERE user_id=?",
+                            (user.id,)).fetchone()
+            balance, invites = row["balance"], row["invites"]
+            if balance < WITHDRAW_MIN_TAKA:
+                await q.message.reply_text(
+                    f"Withdraw করতে {WITHDRAW_MIN_TAKA} টাকা লাগবে। "
+                    f"তোমার এখন আছে {balance} টাকা।", reply_markup=menu())
+                return
+            if invites < WITHDRAW_INVITES:
+                await q.message.reply_text(
+                    f"Withdraw-এর মূল শর্ত: মোট {WITHDRAW_INVITES} জনকে invite করতে হবে।\n"
+                    f"তোমার invite হয়েছে {invites} জন, আরো "
+                    f"{WITHDRAW_INVITES - invites} জন বাকি।", reply_markup=menu())
+                return
+            c.execute("UPDATE users SET balance=balance-? WHERE user_id=?",
+                      (WITHDRAW_MIN_TAKA, user.id))
+            cur = c.execute(
+                "INSERT INTO withdrawals(user_id, amount, status, created) "
+                "VALUES(?,?, 'pending', ?)",
+                (user.id, WITHDRAW_MIN_TAKA, datetime.now(timezone.utc).isoformat()))
+            wid = cur.lastrowid
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(
+                    admin_id,
+                    f"💸 নতুন withdraw request #{wid}\n"
+                    f"User: {user.first_name} (id {user.id})\n"
+                    f"পরিমাণ: {WITHDRAW_MIN_TAKA} টাকা\n"
+                    f"Payment হয়ে গেলে লেখো: /paid {wid}")
+            except Exception:
+                pass
+        await q.message.reply_text(
+            f"✅ তোমার {WITHDRAW_MIN_TAKA} টাকার withdraw request পাঠানো হয়েছে। "
+            "Payment হলে এখানেই জানিয়ে দেওয়া হবে।", reply_markup=menu())
+
+
+async def paid(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        return
+    if not context.args or not context.args[0].isdigit():
+        await update.message.reply_text("ব্যবহার: /paid <withdrawal id>")
+        return
+    wid = int(context.args[0])
+    with db() as c:
+        row = c.execute("SELECT * FROM withdrawals WHERE id=?", (wid,)).fetchone()
+        if row is None:
+            await update.message.reply_text(f"#{wid} নম্বর withdraw request পাওয়া যায়নি।")
+            return
+        if row["status"] == "paid":
+            await update.message.reply_text(f"#{wid} আগেই paid করা হয়েছে।")
+            return
+        c.execute("UPDATE withdrawals SET status='paid' WHERE id=?", (wid,))
+    try:
+        await context.bot.send_message(
+            row["user_id"],
+            f"🎉 তোমার {row['amount']} টাকার payment হয়ে গেছে!")
+    except Exception:
+        pass
+    await update.message.reply_text(f"#{wid} paid হিসেবে mark করা হয়েছে, user-কে জানানো হয়েছে।")
 
 
 async def addjob(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -161,7 +246,7 @@ async def addjob(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def auto_jobs(context: ContextTypes.DEFAULT_TYPE):
     """Fetch public job RSS feeds, store new posts, broadcast automatically."""
-    feeds = [u.strip() for u in os.environ.get("JOB_FEED_URLS", "").split(",") if u.strip()]
+    feeds = [u.strip() for u in os.environ.get("JOB_FEED_URLS", "https://board.akibh.dev/feed.xml").split(",") if u.strip()]
     for url in feeds:
         try:
             data = urllib.request.urlopen(url, timeout=20).read()
@@ -195,8 +280,15 @@ def main():
         app.job_queue.run_repeating(auto_jobs, interval=3600, first=30)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("addjob", addjob))
+    app.add_handler(CommandHandler("paid", paid))
     app.add_handler(CallbackQueryHandler(on_button))
-    app.run_polling()
+    port = os.environ.get("PORT")
+    external_url = os.environ.get("RENDER_EXTERNAL_URL")
+    if port and external_url:
+        app.run_webhook(listen="0.0.0.0", port=int(port), url_path="webhook",
+                        webhook_url=f"{external_url.rstrip('/')}/webhook")
+    else:
+        app.run_polling()
 
 
 if __name__ == "__main__":
