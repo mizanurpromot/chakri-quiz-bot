@@ -25,6 +25,24 @@ CHECKIN_TAKA = 1
 WITHDRAW_MIN_TAKA = 200
 WITHDRAW_INVITES = 20
 
+
+def join_links():
+    """JOIN_LINKS env: comma-separated name|url pairs to join before activation."""
+    raw = os.environ.get(
+        "JOIN_LINKS", "Socinvo Promo bot|https://t.me/socinvopromo_bot")
+    links = []
+    for pair in raw.split(","):
+        pair = pair.strip()
+        if not pair:
+            continue
+        if "|" in pair:
+            name, url = (part.strip() for part in pair.split("|", 1))
+        else:
+            name, url = pair, pair
+        if url:
+            links.append((name or url, url))
+    return links
+
 QUESTIONS = [
     ("বাংলাদেশের জাতীয় ফুল কোনটি?", ["গোলাপ", "শাপলা", "জবা", "গাঁদা"], 1),
     ("ঢাকা কোন নদীর তীরে অবস্থিত?", ["পদ্মা", "মেঘনা", "বুড়িগঙ্গা", "যমুনা"], 2),
@@ -57,6 +75,8 @@ def init_db():
             c.execute("ALTER TABLE users ADD COLUMN balance INTEGER DEFAULT 0")
         if "invites" not in cols:
             c.execute("ALTER TABLE users ADD COLUMN invites INTEGER DEFAULT 0")
+        if "activated" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN activated INTEGER DEFAULT 0")
         c.execute("""CREATE TABLE IF NOT EXISTS withdrawals(
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER,
             amount INTEGER, status TEXT DEFAULT 'pending', created TEXT)""")
@@ -72,6 +92,24 @@ def ensure_user(user, referred_by=None):
                 c.execute("UPDATE users SET points=points+?, balance=balance+?, "
                           "invites=invites+1 WHERE user_id=?",
                           (REFERRAL_POINTS, REFERRAL_TAKA, referred_by))
+
+
+def is_activated(user_id):
+    with db() as c:
+        row = c.execute("SELECT activated FROM users WHERE user_id=?",
+                        (user_id,)).fetchone()
+    return bool(row and row["activated"])
+
+
+def activation_markup():
+    buttons = [[InlineKeyboardButton(f"➡️ {name}-এ join করো", url=url)]
+               for name, url in join_links()]
+    buttons.append([InlineKeyboardButton("✅ Join করেছি", callback_data="activate")])
+    return InlineKeyboardMarkup(buttons)
+
+
+ACTIVATION_TEXT = ("অ্যাকাউন্ট active করতে আগে এগুলোতে join করো, "
+                   "তারপর নিচের ✅ Join করেছি button-এ চাপ দাও।")
 
 
 def menu():
@@ -95,6 +133,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             pass
     ensure_user(update.effective_user, referred_by)
+    if not is_activated(update.effective_user.id):
+        await update.message.reply_text(
+            ACTIVATION_TEXT, reply_markup=activation_markup())
+        return
     await update.message.reply_text(
         "স্বাগতম! প্রতিদিন চাকরির খবর আর quiz — বন্ধু invite করলে point, "
         "leaderboard-এ নাম উঠবে।", reply_markup=menu())
@@ -105,6 +147,17 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     user = q.from_user
     ensure_user(user)
+    if q.data == "activate":
+        with db() as c:
+            c.execute("UPDATE users SET activated=1 WHERE user_id=?", (user.id,))
+        await q.message.reply_text(
+            "🎉 তোমার অ্যাকাউন্ট active হয়ে গেছে! এখন menu থেকে সব ব্যবহার করতে পারবে।",
+            reply_markup=menu())
+        return
+    if not is_activated(user.id):
+        await q.message.reply_text(
+            ACTIVATION_TEXT, reply_markup=activation_markup())
+        return
     if q.data == "jobs":
         with db() as c:
             rows = c.execute("SELECT text FROM jobs ORDER BY id DESC LIMIT 5").fetchall()
