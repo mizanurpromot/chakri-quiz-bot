@@ -19,9 +19,11 @@ DB_PATH = os.environ.get("DATABASE_PATH", "bot.db")
 REFERRAL_POINTS = 20
 CHECKIN_POINTS = 10
 QUIZ_POINTS = 5
-REFERRAL_TAKA = 10
+REFERRAL_TAKA = 20
+QUIZ_TAKA = 2
+CHECKIN_TAKA = 1
 WITHDRAW_MIN_TAKA = 200
-WITHDRAW_INVITES = 10
+WITHDRAW_INVITES = 20
 
 QUESTIONS = [
     ("বাংলাদেশের জাতীয় ফুল কোনটি?", ["গোলাপ", "শাপলা", "জবা", "গাঁদা"], 1),
@@ -119,9 +121,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _, options, correct = QUESTIONS[int(idx)]
         if int(choice) == correct:
             with db() as c:
-                c.execute("UPDATE users SET points=points+? WHERE user_id=?",
-                          (QUIZ_POINTS, user.id))
-            await q.message.reply_text(f"সঠিক! +{QUIZ_POINTS} point 🎉", reply_markup=menu())
+                c.execute("UPDATE users SET points=points+?, balance=balance+? "
+                          "WHERE user_id=?",
+                          (QUIZ_POINTS, QUIZ_TAKA, user.id))
+            await q.message.reply_text(
+                f"সঠিক! +{QUIZ_POINTS} point আর +{QUIZ_TAKA} টাকা balance-এ যোগ হলো 🎉",
+                reply_markup=menu())
         else:
             await q.message.reply_text(
                 f"ভুল হয়েছে। সঠিক উত্তর: {options[correct]}", reply_markup=menu())
@@ -133,9 +138,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if row["last_checkin"] and now - datetime.fromisoformat(row["last_checkin"]) < timedelta(hours=24):
                 await q.message.reply_text("আজকের check-in হয়ে গেছে।", reply_markup=menu())
                 return
-            c.execute("UPDATE users SET points=points+?, last_checkin=? WHERE user_id=?",
-                      (CHECKIN_POINTS, now.isoformat(), user.id))
-        await q.message.reply_text(f"Check-in সফল! +{CHECKIN_POINTS} point", reply_markup=menu())
+            c.execute("UPDATE users SET points=points+?, balance=balance+?, "
+                      "last_checkin=? WHERE user_id=?",
+                      (CHECKIN_POINTS, CHECKIN_TAKA, now.isoformat(), user.id))
+        await q.message.reply_text(
+            f"Check-in সফল! +{CHECKIN_POINTS} point আর +{CHECKIN_TAKA} টাকা "
+            "balance-এ যোগ হলো", reply_markup=menu())
     elif q.data == "board":
         with db() as c:
             rows = c.execute(
@@ -160,6 +168,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text(
             f"💰 তোমার balance: {row['balance']} টাকা\n"
             f"👥 Invite হয়েছে: {row['invites']} জন\n"
+            f"আয় করো: প্রতি invite-এ {REFERRAL_TAKA} টাকা, quiz-এর সঠিক উত্তরে "
+            f"{QUIZ_TAKA} টাকা, daily check-in-এ {CHECKIN_TAKA} টাকা।\n"
             f"💸 {WITHDRAW_MIN_TAKA} টাকা হলে withdraw করতে পারবে।",
             reply_markup=menu())
     elif q.data == "withdraw":
