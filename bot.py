@@ -19,9 +19,9 @@ DB_PATH = os.environ.get("DATABASE_PATH", "bot.db")
 REFERRAL_POINTS = 20
 CHECKIN_POINTS = 10
 QUIZ_POINTS = 5
-REFERRAL_TAKA = 50
+REFERRAL_TAKA = 10
 WITHDRAW_MIN_TAKA = 200
-WITHDRAW_INVITES = 5
+WITHDRAW_INVITES = 10
 
 QUESTIONS = [
     ("বাংলাদেশের জাতীয় ফুল কোনটি?", ["গোলাপ", "শাপলা", "জবা", "গাঁদা"], 1),
